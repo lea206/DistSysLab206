@@ -15,7 +15,10 @@ int clients[MAX_MACHINE];
 int error = 0;
 int ack = 0;
 
-/* Lecture du nombre de processus */
+int VALEUR_BCAST;
+int DESTINATAIRES;
+
+/* Lecture du nombre de processus et de BCAST */
 void nombre_machine(char *chemin)
 {
     FILE *fichier = fopen(chemin, "r");
@@ -26,18 +29,26 @@ void nombre_machine(char *chemin)
         return;
     }
 
-    int nombre;
-
-    if (fscanf(fichier, "%d", &nombre) != 1)
+    if (fscanf(fichier, "%d", &NOMBRE_MACHINE) != 1)
     {
         fprintf(stderr, "Impossible de lire le nombre de processus\n");
         fclose(fichier);
         return;
     }
 
-    fclose(fichier);
+    char instruction[32];
 
-    NOMBRE_MACHINE = nombre;
+    if (fscanf(fichier, "%31s %d %d",
+               instruction, &VALEUR_BCAST, &DESTINATAIRES) != 3 ||
+        strcmp(instruction, "BCAST") != 0)
+    {
+        fprintf(stderr, "Instruction BCAST invalide\n");
+        NOMBRE_MACHINE = 0;
+        fclose(fichier);
+        return;
+    }
+
+    fclose(fichier);
 }
 
 /* Envoi d'un message */
@@ -138,19 +149,26 @@ void run_server()
     }
 
     /* Envoi de PROPOSE à tous les clients */
+    char message[TAILLE_BUFFER];
+
+    snprintf(message, sizeof(message),
+             "[Propose, %d]", VALEUR_BCAST);
+
     for (int i = 0; i < NOMBRE_MACHINE - 1; i++)
     {
-        envoyer_message(clients[i], "[Propose, hello]");
+        envoyer_message(clients[i], message);
     }
 
     /* Réception des ACK */
     for (int i = 0; i < NOMBRE_MACHINE - 1; i++)
     {
-        char message[TAILLE_BUFFER];
+        char reponse[TAILLE_BUFFER];
 
-        int resultat = recevoir_message(clients[i], message, sizeof(message));
+        int resultat = recevoir_message(
+            clients[i], reponse, sizeof(reponse)
+        );
 
-        if (resultat > 0 && strcmp(message, "ACK") == 0)
+        if (resultat > 0 && strcmp(reponse, "ACK") == 0)
         {
             printf("[Serveur] ACK reçu du client %d\n", i + 1);
             ack++;
@@ -160,15 +178,18 @@ void run_server()
     /* Vérification de la majorité */
     if (ack + 1 >= (NOMBRE_MACHINE / 2) + 1)
     {
-        printf("[Serveur] COMMIT : hello\n");
+        printf("[Serveur] COMMIT : %d\n", VALEUR_BCAST);
+
+        snprintf(message, sizeof(message),
+                 "[Commit, %d]", VALEUR_BCAST);
 
         /* Envoi de COMMIT à tous les clients */
         for (int i = 0; i < NOMBRE_MACHINE - 1; i++)
         {
-            envoyer_message(clients[i], "[Commit, hello]");
+            envoyer_message(clients[i], message);
         }
 
-        printf("[Process 0] DELIVERED hello\n");
+        printf("[Process 0] DELIVERED %d\n", VALEUR_BCAST);
     }
     else
     {
@@ -178,14 +199,15 @@ void run_server()
     /* Fermeture des connexions */
     for (int i = 0; i < NOMBRE_MACHINE - 1; i++)
     {
-        close(clients[i]);
+        if (clients[i] >= 0)
+            close(clients[i]);
     }
 
     close(server_fd);
 }
 
 /* Client : processus follower */
-void run_client()
+void run_client(int id)
 {
     int sock;
     struct sockaddr_in adresse;
@@ -206,7 +228,7 @@ void run_client()
 
     inet_pton(AF_INET, "127.0.0.1", &adresse.sin_addr);
 
-    if (connect(sock, (struct sockaddr *)&adresse,sizeof(adresse)) < 0)
+    if (connect(sock, (struct sockaddr *)&adresse, sizeof(adresse)) < 0)
     {
         perror("Erreur connect");
         close(sock);
@@ -226,6 +248,15 @@ void run_client()
 
     printf("[Client] Message reçu : %s\n", message);
 
+    int valeur;
+
+    if (sscanf(message, "[Propose, %d]", &valeur) != 1)
+    {
+        fprintf(stderr, "[Process %d] PROPOSE invalide\n", id);
+        close(sock);
+        return;
+    }
+
     /* Réponse ACK */
     if (envoyer_message(sock, "ACK") == 1)
     {
@@ -236,9 +267,10 @@ void run_client()
     /* Attente de COMMIT */
     resultat = recevoir_message(sock, message, sizeof(message));
 
-    if (resultat > 0 && strcmp(message, "[Commit, hello]") == 0)
+    if (resultat > 0 &&
+        sscanf(message, "[Commit, %d]", &valeur) == 1)
     {
-        printf("[Process] DELIVERED hello\n");
+        printf("[Process %d] DELIVERED %d\n", id, valeur);
     }
 
     close(sock);
@@ -263,13 +295,18 @@ int main(int argc, char **argv)
 
     if (strcmp(protocol, "RAFT") == 0)
     {
-        if (atoi(argv[1]) == 0)
+        int id = atoi(argv[1]);
+
+        if (id == 0)
         {
             nombre_machine(argv[2]);
 
-            if (NOMBRE_MACHINE < 1 || NOMBRE_MACHINE > MAX_MACHINE)
+            if (NOMBRE_MACHINE < 1 ||
+                NOMBRE_MACHINE > MAX_MACHINE ||
+                DESTINATAIRES < 1 ||
+                DESTINATAIRES > NOMBRE_MACHINE)
             {
-                fprintf(stderr, "Nombre de processus invalide\n");
+                fprintf(stderr, "Paramètres du test invalides\n");
                 return 1;
             }
 
@@ -278,7 +315,7 @@ int main(int argc, char **argv)
         else
         {
             sleep(2);
-            run_client();
+            run_client(id);
         }
     }
     else
